@@ -1,0 +1,9 @@
+{
+  "name": "sticker-tg-bot",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Telegram bot for AI background removal, custom stickers, video stickers, and personal sticker packs",
+  "scripts": {
+    "start": "node bot.mjs"
+  }
+}
