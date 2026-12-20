@@ -259,8 +259,21 @@ async function sendStickerFile(chatId, filePath, isVideo = false, replyMarkup = 
   return tgCall('sendSticker', form, true);
 }
 
+const MAX_TG_DOWNLOAD_BYTES = 19.5 * 1024 * 1024; // Telegram Bot API getFile hard limit is 20 MB
+
 async function downloadTelegramFile(fileId, destPath) {
-  const info = await tgCall('getFile', { file_id: fileId });
+  let info;
+  try {
+    info = await tgCall('getFile', { file_id: fileId });
+  } catch (err) {
+    if (/file is too big/i.test(err.message)) {
+      throw new Error(
+        'Видео/файл больше 20 МБ — Telegram не разрешает ботам скачивать файлы тяжелее 20 МБ.\n\n' +
+        '💡 Совет: при отправке обрежьте видео в Telegram до 2–3 секунд (видео-стикер всё равно максимум 3 сек) или выберите качество поменьше — тогда стикер сделается за секунду!'
+      );
+    }
+    throw err;
+  }
   if (!info.file_path) throw new Error('Telegram не вернул путь к файлу');
   const res = await fetch(`https://api.telegram.org/file/bot${BOT_TOKEN}/${info.file_path}`);
   if (!res.ok) throw new Error(`Ошибка скачивания файла: HTTP ${res.status}`);
@@ -630,12 +643,23 @@ async function handleUpdate(upd) {
     }
 
     // 2. Video / GIF / Video Note
-    let vidFileId = null;
-    if (msg.video) vidFileId = msg.video.file_id;
-    else if (msg.animation) vidFileId = msg.animation.file_id;
-    else if (msg.video_note) vidFileId = msg.video_note.file_id;
+    let vidObj = null;
+    if (msg.video) vidObj = msg.video;
+    else if (msg.animation) vidObj = msg.animation;
+    else if (msg.video_note) vidObj = msg.video_note;
 
-    if (vidFileId) {
+    if (vidObj) {
+      if (vidObj.file_size && vidObj.file_size > MAX_TG_DOWNLOAD_BYTES) {
+        const mb = (vidObj.file_size / (1024 * 1024)).toFixed(1);
+        await sendText(
+          chatId,
+          `⚠️ Это видео весит ${mb} МБ, а Telegram разрешает ботам принимать файлы только до 20 МБ.\n\n` +
+          `💡 Как сделать видео-стикер за 5 секунд:\n` +
+          `Нажми 📎 → выбери это видео → обрежь его в редакторе Telegram до 2–3 секунд (видео-стикер всё равно длится максимум 3 секунды) и отправь снова!`
+        );
+        return;
+      }
+
       if (getUsesLeft(userId) <= 0) {
         await sendText(
           chatId,
@@ -649,7 +673,7 @@ async function handleUpdate(upd) {
         return;
       }
 
-      const key = storeEntry(mediaStore, { fileId: vidFileId, kind: 'video' });
+      const key = storeEntry(mediaStore, { fileId: vidObj.file_id, kind: 'video' });
       await sendText(chatId, '🎬 Превратить это видео/GIF в видео-стикер Telegram (до 3 сек)?', {
         reply_markup: {
           inline_keyboard: [[{ text: '🎬 Сделать видео-стикер', callback_data: `vid:${key}` }]],
@@ -744,7 +768,7 @@ async function handleUpdate(upd) {
       return;
     }
 
-    if (text === '/start' || text === '/help') {
+    if (text === '/start' || text.startsWith('/start ') || text === '/help') {
       const left = getUsesLeft(userId);
       const statusLine = isAdmin(userId)
         ? '🛡 Статус: Владелец (♾️ бесплатно)'
@@ -843,6 +867,32 @@ const PUBLIC_URL = (process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL ||
 async function main() {
   const me = await tgCall('getMe');
   BOT_USERNAME = me.username || BOT_USERNAME;
+
+  // Register clean native Telegram bot profile description & command menu
+  try {
+    await tgCall('setMyDescription', {
+      description:
+        '👋 Привет! Я могу:\n' +
+        '• ✂️ Удалить фон с любого фото (ИИ → прозрачный PNG)\n' +
+        '• 😎 Сделать стикер без фона с белой обводкой\n' +
+        '• 🎬 Превратить короткое видео или GIF в видео-стикер\n' +
+        '• 📦 Собрать твой личный стикерпак в Telegram\n\n' +
+        'Нажми Start и пришли фото или видео!',
+    });
+    await tgCall('setMyShortDescription', {
+      short_description: '✂️ Удаление фона (ИИ), стикеры с обводкой, видео-стикеры и личный стикерпак!',
+    });
+    await tgCall('setMyCommands', {
+      commands: [
+        { command: 'start', description: 'Запустить бота' },
+        { command: 'mypack', description: 'Открыть мой стикерпак' },
+        { command: 'vip', description: 'Купить ♾️ безлимит за 50 ⭐' },
+        { command: 'help', description: 'Что умеет бот' },
+      ],
+    });
+  } catch (e) {
+    console.error('[Bot profile setup warn]', e.message);
+  }
 
   console.log('==============================================');
   console.log(`✅ Бот запущен: @${BOT_USERNAME} (${me.first_name})`);

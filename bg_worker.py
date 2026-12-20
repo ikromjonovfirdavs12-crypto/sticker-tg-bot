@@ -60,12 +60,53 @@ def remove_background(rgb_img: Image.Image) -> Image.Image:
 
     # Clean soft background haze while preserving smooth anti-aliased edges
     m = np.asarray(mask_img, dtype=np.float32)
-    m = np.clip((m - 22.0) * (255.0 / 205.0), 0.0, 255.0).astype(np.uint8)
+    m = np.clip((m - 28.0) * (255.0 / 195.0), 0.0, 255.0).astype(np.uint8)
     clean_mask = Image.fromarray(m, mode="L")
+    clean_mask = remove_small_specks(clean_mask)
 
     rgba = rgb_img.convert("RGBA")
     rgba.putalpha(clean_mask)
     return rgba
+
+
+def remove_small_specks(mask_img: Image.Image, min_ratio: float = 0.04) -> Image.Image:
+    """Remove tiny disconnected background blobs so they don't become stray dots in stickers."""
+    grid = 128
+    small = mask_img.resize((grid, grid), Image.Resampling.BILINEAR)
+    binary = (np.asarray(small, dtype=np.uint8) > 64).tolist()
+    visited = [[False] * grid for _ in range(grid)]
+    components = []
+
+    for y in range(grid):
+        for x in range(grid):
+            if binary[y][x] and not visited[y][x]:
+                stack = [(y, x)]
+                visited[y][x] = True
+                comp = []
+                while stack:
+                    cy, cx = stack.pop()
+                    comp.append((cy, cx))
+                    for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                        if 0 <= ny < grid and 0 <= nx < grid and binary[ny][nx] and not visited[ny][nx]:
+                            visited[ny][nx] = True
+                            stack.append((ny, nx))
+                components.append(comp)
+
+    if len(components) <= 1:
+        return mask_img
+
+    max_area = max(len(c) for c in components)
+    threshold = max(20, int(max_area * min_ratio))
+    keep = np.zeros((grid, grid), dtype=np.uint8)
+    for comp in components:
+        if len(comp) >= threshold:
+            for cy, cx in comp:
+                keep[cy, cx] = 255
+
+    keep_img = Image.fromarray(keep, mode="L").filter(ImageFilter.MaxFilter(5))
+    keep_full = keep_img.resize(mask_img.size, Image.Resampling.BILINEAR)
+    out = np.minimum(np.asarray(mask_img, dtype=np.uint8), np.asarray(keep_full, dtype=np.uint8))
+    return Image.fromarray(out, mode="L")
 
 
 def trim_transparent(rgba: Image.Image) -> Image.Image:
