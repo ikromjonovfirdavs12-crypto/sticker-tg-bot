@@ -865,43 +865,7 @@ const WEBHOOK_SECRET = crypto.createHash('sha256').update(`wh:${BOT_TOKEN}`).dig
 const PUBLIC_URL = (process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '').replace(/\/+$/, '');
 
 async function main() {
-  const me = await tgCall('getMe');
-  BOT_USERNAME = me.username || BOT_USERNAME;
-
-  // Register clean native Telegram bot profile description & command menu
-  try {
-    await tgCall('setMyDescription', {
-      description:
-        '👋 Привет! Я могу:\n' +
-        '• ✂️ Удалить фон с любого фото (ИИ → прозрачный PNG)\n' +
-        '• 😎 Сделать стикер без фона с белой обводкой\n' +
-        '• 🎬 Превратить короткое видео или GIF в видео-стикер\n' +
-        '• 📦 Собрать твой личный стикерпак в Telegram\n\n' +
-        'Нажми Start и пришли фото или видео!',
-    });
-    await tgCall('setMyShortDescription', {
-      short_description: '✂️ Удаление фона (ИИ), стикеры с обводкой, видео-стикеры и личный стикерпак!',
-    });
-    await tgCall('setMyCommands', {
-      commands: [
-        { command: 'start', description: 'Запустить бота' },
-        { command: 'mypack', description: 'Открыть мой стикерпак' },
-        { command: 'vip', description: 'Купить ♾️ безлимит за 50 ⭐' },
-        { command: 'help', description: 'Что умеет бот' },
-      ],
-    });
-  } catch (e) {
-    console.error('[Bot profile setup warn]', e.message);
-  }
-
-  console.log('==============================================');
-  console.log(`✅ Бот запущен: @${BOT_USERNAME} (${me.first_name})`);
-  console.log(`   python : ${PYTHON}`);
-  console.log(`   ffmpeg : ${FFMPEG}`);
-  console.log(`   лимит  : ${FREE_LIMIT} бесплатно -> ${VIP_PRICE_STARS} ⭐`);
-  console.log(`   режим  : ${PUBLIC_URL ? 'CLOUD WEBHOOK' : 'LOCAL POLLING'}`);
-  console.log('==============================================');
-
+  // Bind HTTP port IMMEDIATELY (~20ms) before any Telegram API calls so cold wake-ups never return 502!
   if (PUBLIC_URL || process.env.PORT) {
     const port = Number(process.env.PORT || 10000);
     const server = http.createServer((req, res) => {
@@ -932,36 +896,50 @@ async function main() {
     });
 
     await new Promise((resolve) => server.listen(port, '0.0.0.0', resolve));
-    console.log(`🌐 HTTP/Webhook server listening on port ${port}`);
+    console.log(`🌐 HTTP/Webhook server listening on port ${port} (instant bind)`);
 
-    if (PUBLIC_URL) {
-      const webhookUrl = `${PUBLIC_URL}/tg-webhook`;
-      await tgCall('setWebhook', {
-        url: webhookUrl,
-        secret_token: WEBHOOK_SECRET,
-        allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
-      });
-      console.log(`🔗 Telegram Webhook активен: ${webhookUrl}`);
+    // Background Telegram init (never blocks incoming webhook requests!)
+    (async () => {
+      try {
+        const me = await tgCall('getMe');
+        BOT_USERNAME = me.username || BOT_USERNAME;
+        console.log(`✅ Бот запущен: @${BOT_USERNAME} (${me.first_name}) | лимит: ${FREE_LIMIT} -> ${VIP_PRICE_STARS} ⭐`);
 
-      if (ENABLE_KEEP_ALIVE) {
-        const pingUrl = `${PUBLIC_URL}/health`;
-        setInterval(async () => {
-          try {
-            const r = await fetch(pingUrl);
-            console.log(`[Keep-Alive] ${new Date().toISOString().slice(11, 19)} -> HTTP ${r.status}`);
-          } catch (e) {
-            console.error('[Keep-Alive error]', e.message);
-          }
-        }, 10 * 60 * 1000);
-        console.log(`💓 Авто-пинг запущен (каждые 10 мин -> ${pingUrl})`);
-      } else {
-        console.log('💤 Эконом-режим Webhook Auto-Wake (0 часов в простое, просыпается по сообщению)');
+        if (PUBLIC_URL) {
+          const webhookUrl = `${PUBLIC_URL}/tg-webhook`;
+          await tgCall('setWebhook', {
+            url: webhookUrl,
+            secret_token: WEBHOOK_SECRET,
+            allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
+          });
+          console.log(`🔗 Telegram Webhook активен: ${webhookUrl}`);
+        }
+      } catch (e) {
+        console.error('[Init warn]', e.message);
       }
-      return;
+    })();
+
+    if (PUBLIC_URL && ENABLE_KEEP_ALIVE) {
+      const pingUrl = `${PUBLIC_URL}/health`;
+      setInterval(async () => {
+        try {
+          const r = await fetch(pingUrl);
+          console.log(`[Keep-Alive] ${new Date().toISOString().slice(11, 19)} -> HTTP ${r.status}`);
+        } catch (e) {
+          console.error('[Keep-Alive error]', e.message);
+        }
+      }, 10 * 60 * 1000);
+      console.log(`💓 Авто-пинг запущен (каждые 10 мин -> ${pingUrl})`);
+    } else if (PUBLIC_URL) {
+      console.log('💤 Эконом-режим Webhook Auto-Wake (мгновенный старт порта, 0 часов в простое)');
     }
+    return;
   }
 
   // Local polling mode
+  const me = await tgCall('getMe');
+  BOT_USERNAME = me.username || BOT_USERNAME;
+  console.log(`✅ Бот запущен локально: @${BOT_USERNAME}`);
   await tgCall('deleteWebhook', { drop_pending_updates: false });
   let offset = 0;
   while (true) {
